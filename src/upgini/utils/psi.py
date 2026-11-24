@@ -48,23 +48,127 @@ def calculate_sparsity_psi(
     stability_agg_func: str | None = None,
     psi_features_params: StabilityParams = DEFAULT_FEATURES_PARAMS,
     psi_target_params: StabilityParams = DEFAULT_TARGET_PARAMS,
+    reference_df: pd.DataFrame | None = None,
 ) -> Dict[str, float]:
-    sparse_features = df.columns[df.isna().sum() > 0].to_list()
-    if len(sparse_features) > 0:
-        logger.info(f"Calculating sparsity stability for {len(sparse_features)} sparse features")
-        sparse_df = df[sparse_features].notna()
+    if reference_df is None:
+        sparse_features = df.columns[df.isna().sum() > 0].to_list()
+    else:
+        sparse_features = [
+            column
+            for column in df.columns
+            if column != date_column
+            and column in reference_df.columns
+            and (df[column].isna().any() or reference_df[column].isna().any())
+        ]
+    if len(sparse_features) == 0:
+        return {}
+    logger.info(f"Calculating sparsity stability for {len(sparse_features)} sparse features")
+    sparse_df = df[sparse_features].notna()
+    sparse_reference = None
+    if reference_df is None:
         sparse_df[date_column] = df[date_column]
-        return calculate_features_psi(
-            sparse_df,
-            cat_features,
-            date_column,
-            logger,
+    else:
+        sparse_reference = reference_df[sparse_features].notna()
+    return calculate_features_psi(
+        sparse_df,
+        cat_features,
+        date_column,
+        logger,
+        model_task_type,
+        stability_agg_func,
+        psi_target_params,
+        psi_features_params,
+        reference_df=sparse_reference,
+    )
+
+
+def _column_psi(
+    current_data: list[pd.Series],
+    reference_data: pd.Series,
+    is_numerical: bool,
+    params: StabilityParams,
+    agg_func: Callable,
+) -> float | None:
+    return _stability_agg(
+        current_data,
+        reference_data=reference_data,
+        is_numerical=is_numerical,
+        min_values_in_bin=params.min_values_in_bin,
+        n_bins=params.n_bins,
+        cat_top_pct=params.cat_top_pct,
+        agg_func=agg_func,
+    )
+
+
+def _target_psi_blocks_features(
+    current_targets: list[pd.Series],
+    reference_target: pd.Series,
+    model_task_type: ModelTaskType,
+    stability_agg_func: str | None,
+    psi_target_params: StabilityParams,
+    logger: logging.Logger,
+) -> bool:
+    target_agg_func = _get_agg_func(stability_agg_func or psi_target_params.agg)
+    logger.info(f"Calculating target PSI with agg function {target_agg_func}")
+    target_psi = _column_psi(
+        current_targets,
+        reference_target,
+        model_task_type == ModelTaskType.REGRESSION,
+        psi_target_params,
+        target_agg_func,
+    )
+    if target_psi is None or np.isnan(target_psi):
+        logger.info("Cannot determine target PSI. Skip feature PSI check")
+        return True
+    if target_psi > psi_target_params.threshold:
+        logger.info(
+            f"Target PSI {target_psi} is more than threshold {psi_target_params.threshold}. Skip feature PSI check"
+        )
+        return True
+    return False
+
+
+def _features_psi_against_reference(
+    df: pd.DataFrame,
+    reference_df: pd.DataFrame,
+    cat_features: list[str],
+    date_column: str,
+    logger: logging.Logger,
+    model_task_type: ModelTaskType,
+    stability_agg_func: str | None,
+    psi_features_params: StabilityParams,
+    psi_target_params: StabilityParams,
+) -> dict[str, float]:
+    features = [
+        column
+        for column in df.columns
+        if column not in [TARGET, date_column] and column in reference_df.columns
+    ]
+    empty_res = {column: 0.0 for column in features}
+
+    if TARGET in df.columns and TARGET in reference_df.columns:
+        if _target_psi_blocks_features(
+            [df[TARGET]],
+            reference_df[TARGET],
             model_task_type,
             stability_agg_func,
             psi_target_params,
+            logger,
+        ):
+            return empty_res
+
+    features_agg_func = _get_agg_func(stability_agg_func or psi_features_params.agg)
+    logger.info(f"Calculating reference PSI for {len(features)} features with agg function {features_agg_func}")
+    psi_values: dict[str, float] = {}
+    for feature in features:
+        psi_values[feature] = _column_psi(
+            [df[feature]],
+            reference_df[feature],
+            feature not in cat_features,
             psi_features_params,
+            features_agg_func,
         )
-    return {}
+    return psi_values
 
 
 def calculate_features_psi(
@@ -76,7 +180,26 @@ def calculate_features_psi(
     stability_agg_func: str | None = None,
     psi_features_params: StabilityParams = DEFAULT_FEATURES_PARAMS,
     psi_target_params: StabilityParams = DEFAULT_TARGET_PARAMS,
+    reference_df: pd.DataFrame | None = None,
 ) -> dict[str, float]:
+    """PSI for features.
+
+    Without ``reference_df``, split ``df`` into time intervals and compare later intervals to the first one.
+    With ``reference_df``, compare the full reference distribution to the full ``df`` distribution.
+    """
+    if reference_df is not None:
+        return _features_psi_against_reference(
+            df,
+            reference_df,
+            cat_features,
+            date_column,
+            logger,
+            model_task_type,
+            stability_agg_func,
+            psi_features_params,
+            psi_target_params,
+        )
+
     empty_res = {col: 0.0 for col in df.columns if col not in [TARGET, date_column]}
 
     # Filter out rows with missing dates
@@ -102,25 +225,14 @@ def calculate_features_psi(
             )
             return empty_res
 
-        target_agg_func = _get_agg_func(stability_agg_func or psi_target_params.agg)
-        logger.info(f"Calculating target PSI with agg function {target_agg_func}")
-        target_psi = _stability_agg(
+        if _target_psi_blocks_features(
             [df[TARGET][cur] for cur in current_masks],
-            reference_data=df[TARGET][reference_mask],
-            is_numerical=model_task_type == ModelTaskType.REGRESSION,
-            min_values_in_bin=psi_target_params.min_values_in_bin,
-            n_bins=psi_target_params.n_bins,
-            cat_top_pct=psi_target_params.cat_top_pct,
-            agg_func=target_agg_func,
-        )
-        if target_psi is None or np.isnan(target_psi):
-            logger.info("Cannot determine target PSI. Skip feature PSI check")
-            return empty_res
-
-        if target_psi > psi_target_params.threshold:
-            logger.info(
-                f"Target PSI {target_psi} is more than threshold {psi_target_params.threshold}. Skip feature PSI check"
-            )
+            df[TARGET][reference_mask],
+            model_task_type,
+            stability_agg_func,
+            psi_target_params,
+            logger,
+        ):
             return empty_res
 
     psi_features_params.n_intervals = min(
@@ -134,14 +246,12 @@ def calculate_features_psi(
     logger.info(f"Calculating features PSI with agg function {features_agg_func}")
     features = [feature for feature in df.columns if feature not in [TARGET, date_column]]
     psi_values = [
-        _stability_agg(
+        _column_psi(
             [df[feature][cur] for cur in current_masks],
-            reference_data=df[feature][reference_mask],
-            is_numerical=feature not in cat_features,
-            min_values_in_bin=psi_features_params.min_values_in_bin,
-            n_bins=psi_features_params.n_bins,
-            cat_top_pct=psi_features_params.cat_top_pct,
-            agg_func=features_agg_func,
+            df[feature][reference_mask],
+            feature not in cat_features,
+            psi_features_params,
+            features_agg_func,
         )
         for feature in features
     ]

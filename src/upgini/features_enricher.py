@@ -1122,6 +1122,7 @@ class FeaturesEnricher(TransformerMixin):
                     _cv,
                     columns_renaming,
                     _,
+                    _,
                 ) = prepared_data
 
                 gc.collect()
@@ -1556,16 +1557,13 @@ class FeaturesEnricher(TransformerMixin):
         date_column = self._get_date_column(search_keys)
         has_date = date_column is not None and date_column in validated_X.columns
         if not has_date:
-            self.logger.info("No date column for OOT PSI calculation")
+            self.logger.info("No date column for PSI calculation")
             return
-        if not validated_eval_set:
-            self.logger.info("No eval set for OOT PSI calculation")
-            return
-        if validated_X[date_column].nunique() <= 1:
-            self.logger.warning("Constant date for OOT PSI calculation")
+        if not validated_eval_set and validated_X[date_column].nunique() <= 1:
+            self.logger.warning("Constant date for train PSI calculation")
             return
         if self.cv is not None and self.cv.is_time_series():
-            self.logger.warning("Time series CV is not supported for OOT PSI calculation")
+            self.logger.warning("Time series CV is not supported for PSI calculation")
             return
 
         cat_features_from_backend = self.__get_categorical_features()
@@ -1604,18 +1602,19 @@ class FeaturesEnricher(TransformerMixin):
         (
             validated_X,
             _,
-            y_sorted,
             _,
-            _,
+            fitting_enriched_X,
+            enriched_y_sorted,
             fitting_eval_set_dict,
             search_keys,
             _,
             _,
             columns_renaming,
             eval_set_dates,
+            train_dates,
         ) = prepared_data
 
-        model_task_type = self.model_task_type or define_task(y_sorted, has_date, self.logger, silent=True)
+        model_task_type = self.model_task_type or define_task(enriched_y_sorted, has_date, self.logger, silent=True)
         cat_features = self._get_cat_features_for_psi(
             client_cat_features=client_cat_features,
             cat_features_from_backend=cat_features_from_backend,
@@ -1627,8 +1626,11 @@ class FeaturesEnricher(TransformerMixin):
         unstable_features = self._check_stability(
             validated_X,
             validated_eval_set,
+            fitting_enriched_X,
+            enriched_y_sorted,
             fitting_eval_set_dict,
             eval_set_dates,
+            train_dates,
             search_keys,
             stability_threshold,
             stability_agg_func,
@@ -1645,17 +1647,34 @@ class FeaturesEnricher(TransformerMixin):
         self,
         X: pd.DataFrame,
         eval_set: list[tuple[pd.DataFrame, pd.Series]],
+        enriched_X: pd.DataFrame,
+        y: pd.Series | None,
         enriched_eval_set: dict[int, tuple[pd.DataFrame, pd.Series, pd.DataFrame, pd.Series]],
         eval_set_dates: dict[int, pd.Series],
+        train_dates: pd.Series | None,
         search_keys: dict[str, SearchKey],
         stability_threshold: float,
         stability_agg_func: str | None,
         cat_features: list[str],
         model_task_type: ModelTaskType,
     ) -> list[str]:
-        # Find latest eval set or earliest if all eval sets are before train set
         date_column = self._get_date_column(search_keys)
+        if not eval_set:
+            self.logger.info("No eval set. Calculating feature PSI on train intervals")
+            train_df = self._train_interval_psi_frame(enriched_X, y, train_dates, date_column)
+            if train_df is None:
+                return []
+            return self._drop_unstable_by_psi(
+                train_df,
+                None,
+                cat_features,
+                date_column,
+                model_task_type,
+                stability_agg_func,
+                stability_threshold,
+            )
 
+        # Find latest eval set or earliest if all eval sets are before train set
         date_converter = DateTimeConverter(
             date_column, self.date_format, self.logger, self.bundle, generate_cyclical_features=False
         )
@@ -1709,20 +1728,68 @@ class FeaturesEnricher(TransformerMixin):
             selected_eval_set_idx = max(eval_dates, key=lambda x: x[1])[0]
 
         checking_eval_set = enriched_eval_set[selected_eval_set_idx]
-
-        checking_eval_set_df = (
-            checking_eval_set[2]
-            if checking_eval_set[1] is None or checking_eval_set[1].isna().all()
-            else pd.concat([checking_eval_set[2], checking_eval_set[1].to_frame(TARGET)], axis=1)
+        checking_eval_set_df = self._with_target(checking_eval_set[2], checking_eval_set[1])
+        reference_df = self._with_target(enriched_X, y)
+        self.logger.info(f"Calculating feature PSI of eval set {selected_eval_set_idx + 1} against train")
+        return self._drop_unstable_by_psi(
+            checking_eval_set_df,
+            reference_df,
+            cat_features,
+            date_column,
+            model_task_type,
+            stability_agg_func,
+            stability_threshold,
         )
-        checking_eval_set_df = checking_eval_set_df.copy()
 
-        checking_eval_set_df[date_column] = date_converter.to_date_ms(eval_set_dates[selected_eval_set_idx].to_frame())
+    def _train_interval_psi_frame(
+        self,
+        enriched_X: pd.DataFrame,
+        y: pd.Series | None,
+        train_dates: pd.Series | None,
+        date_column: str | None,
+    ) -> pd.DataFrame | None:
+        if train_dates is None or len(train_dates) != len(enriched_X):
+            self.logger.warning("Train dates are missing or not aligned with enriched train for PSI calculation")
+            return None
+        date_converter = DateTimeConverter(
+            date_column, self.date_format, self.logger, self.bundle, generate_cyclical_features=False
+        )
+        dates_ms = date_converter.to_date_ms(train_dates.to_frame(name=date_column))
+        if dates_ms.nunique(dropna=True) <= 1:
+            self.logger.warning("Constant date for train PSI calculation")
+            return None
+        frame = enriched_X.copy()
+        frame[date_column] = dates_ms.to_numpy()
+        if y is not None and not y.isna().all():
+            frame[TARGET] = y.to_numpy()
+        return frame
 
-        cat_features = [c for c in cat_features if c in checking_eval_set_df.columns]
+    def _with_target(self, df: pd.DataFrame, target: pd.Series | None) -> pd.DataFrame:
+        if target is None or target.isna().all():
+            return df
+        with_target = df.copy()
+        with_target[TARGET] = target.to_numpy()
+        return with_target
+
+    def _drop_unstable_by_psi(
+        self,
+        current_df: pd.DataFrame,
+        reference_df: pd.DataFrame | None,
+        cat_features: list[str],
+        date_column: str | None,
+        model_task_type: ModelTaskType,
+        stability_agg_func: str | None,
+        stability_threshold: float,
+    ) -> list[str]:
+        cat_features = [column for column in cat_features if column in current_df.columns]
 
         psi_values_sparse = calculate_sparsity_psi(
-            checking_eval_set_df, cat_features, date_column, self.logger, model_task_type
+            current_df,
+            cat_features,
+            date_column,
+            self.logger,
+            model_task_type,
+            reference_df=reference_df,
         )
 
         self.logger.info(f"PSI values by sparsity: {psi_values_sparse}")
@@ -1736,7 +1803,13 @@ class FeaturesEnricher(TransformerMixin):
             self.logger.info(f"Unstable by sparsity features ({stability_threshold}): {sorted(unstable_by_sparsity)}")
 
         psi_values = calculate_features_psi(
-            checking_eval_set_df, cat_features, date_column, self.logger, model_task_type, stability_agg_func
+            current_df,
+            cat_features,
+            date_column,
+            self.logger,
+            model_task_type,
+            stability_agg_func,
+            reference_df=reference_df,
         )
 
         self.logger.info(f"PSI values by value: {psi_values}")
@@ -3109,6 +3182,8 @@ class FeaturesEnricher(TransformerMixin):
                 enriched_eval_y_sorted,
             )
 
+        date_X_sorted = X_sorted[date_column].copy() if date_column is not None and date_column in X_sorted.columns else None
+
         return (
             validated_X,
             fitting_X,
@@ -3121,6 +3196,7 @@ class FeaturesEnricher(TransformerMixin):
             cv,
             columns_renaming,
             eval_set_dates,
+            date_X_sorted,
         )
 
     @dataclass

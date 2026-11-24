@@ -334,3 +334,55 @@ def test_psi_mixed_ip_addresses_not_in_cat_features():
 
     assert "ip_col" in psi_values
     assert not np.isnan(psi_values["ip_col"])
+
+
+def test_psi_reference_compares_full_distributions():
+    n = 40
+    reference_dates = (pd.date_range("2020-01-01", periods=n, freq="D").view("int64") // 10**6).astype(np.int64)
+    current_dates = (pd.date_range("2021-01-01", periods=n, freq="D").view("int64") // 10**6).astype(np.int64)
+    reference = pd.DataFrame(
+        {
+            "request_date": reference_dates,
+            "stable": np.zeros(n),
+            "shifted": ["a"] * n,
+            "sparse": np.ones(n),
+        }
+    )
+    current = pd.DataFrame(
+        {
+            "request_date": current_dates,
+            "stable": np.zeros(n),
+            "shifted": ["b"] * n,
+            "sparse": np.full(n, np.nan),
+        }
+    )
+
+    psi_values = calculate_features_psi(
+        current,
+        cat_features=["shifted"],
+        date_column="request_date",
+        logger=logging.getLogger(),
+        model_task_type=ModelTaskType.BINARY,
+        reference_df=reference,
+    )
+    interval_psi = calculate_features_psi(
+        current,
+        cat_features=["shifted"],
+        date_column="request_date",
+        logger=logging.getLogger(),
+        model_task_type=ModelTaskType.BINARY,
+    )
+
+    assert psi_values["stable"] == 0
+    assert psi_values["shifted"] > 0.2
+    assert interval_psi["shifted"] == 0
+
+    sparsity_psi = calculate_sparsity_psi(
+        current,
+        cat_features=[],
+        date_column="request_date",
+        logger=logging.getLogger(),
+        model_task_type=ModelTaskType.BINARY,
+        reference_df=reference,
+    )
+    assert sparsity_psi["sparse"] > 0.2

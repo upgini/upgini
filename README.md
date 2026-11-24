@@ -707,7 +707,7 @@ enricher.fit(
 
 ### Control feature stability with PSI parameters
 
-`FeaturesEnricher` supports Population Stability Index (PSI) calculation on eval_set to evaluate feature stability over time. You can control this behavior using stability parameters in `fit` and `fit_transform` methods:
+`FeaturesEnricher` supports Population Stability Index (PSI) to evaluate how much feature distributions move. With an eval set, PSI compares the full training distribution to the full eval distribution. If several eval sets are passed, one is selected: the set that ends latest among those that start on or after the first training date, or, when every eval set starts earlier, the set whose start is closest to training. With no eval set, the training set is split into time intervals and each later interval is compared with the earliest one. You can control this behavior using stability parameters in `fit` and `fit_transform` methods:
 
 ```python
 enricher = FeaturesEnricher(
@@ -731,9 +731,9 @@ enriched_df = enricher.fit_transform(
 
 **Stability parameters:**
 - `stability_threshold` (float, default=0.2): PSI threshold value. Features with PSI above this threshold will be excluded from the final feature set, except original client features when `select_features=False`. Lower values mean stricter stability requirements.
-- `stability_agg_func` (str, default="max"): Function to aggregate PSI values across time intervals. Options: "max" (most conservative), "min" (least conservative), "mean" (balanced approach).
+- `stability_agg_func` (str, default="max"): Function to aggregate PSI values across training time intervals, used when no eval set is passed. Options: "max" (most conservative), "min" (least conservative), "mean" (balanced approach). A single train-versus-eval PSI is already one number, so the aggregation does not change it.
 
-**PSI (Population Stability Index)** measures how much feature distribution changes over time. Lower PSI values indicate more stable features, which are generally more reliable for production ML models. PSI is calculated on the eval_set, which should contain the most recent dates relative to the training dataset.
+**PSI (Population Stability Index)** measures how much a feature distribution changes. Lower PSI values indicate more stable features, which are generally more reliable for production ML models.
 
 ### Use custom loss function in feature selection & metrics calculation
 
