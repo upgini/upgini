@@ -5291,7 +5291,7 @@ if response.status_code == 200:
             if (
                 date_column
                 and self.model_task_type == ModelTaskType.REGRESSION
-                and len({SearchKey.PHONE, SearchKey.EMAIL, SearchKey.HEM}.intersection(self.fit_search_keys.keys()))
+                and len({SearchKey.PHONE, SearchKey.EMAIL, SearchKey.HEM}.intersection(self.fit_search_keys.values()))
                 == 0
                 and is_blocked_time_series(df, date_column, list(self.fit_search_keys.keys()) + [TARGET])
             ):
