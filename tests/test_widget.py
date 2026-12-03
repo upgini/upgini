@@ -95,7 +95,12 @@ def run_search(
         autodetect_search_keys=False,
         raise_validation_error=True,
     )
-    enricher.fit(df.drop(columns=target_column), df[target_column], calculate_metrics=False)
+    enricher.fit(
+        df.drop(columns=target_column),
+        df[target_column],
+        calculate_metrics=False,
+        stability_threshold=100,  # features are mocked, don't drop them by PSI
+    )
     fi = enricher.get_features_info()
 
     relevant_fields = fi.rename(

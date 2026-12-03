@@ -4736,12 +4736,16 @@ def test_join_only_search_keys_are_not_client_features(requests_mock: Mocker):
 
 
 def _drifting_stability_frames():
+    n_train = 200
     n_eval = 1200
+    # Constant inside each sample, so an interval split of eval alone would report PSI 0.
+    # Train and eval distributions differ, so train-vs-eval PSI is high.
+    train_values = np.zeros(n_train)
+    eval_values = np.full(n_eval, 100.0)
     dates = pd.date_range("2021-01-01", periods=n_eval, freq="D")
-    half = n_eval // 2
-    drift = np.concatenate([np.zeros(half), np.ones(n_eval - half) * 100.0])
     rng = np.random.default_rng(0)
     y = pd.Series(rng.integers(0, 2, n_eval), name="target")
+    train_y = pd.Series(rng.integers(0, 2, n_train), name="target")
     renaming = {
         "client_feature_abc123": "client_feature",
         "baseline_score_def456": "baseline_score",
@@ -4749,27 +4753,34 @@ def _drifting_stability_frames():
     }
     enriched = pd.DataFrame(
         {
-            "client_feature_abc123": drift,
-            "external_feature_ghi789": drift,
-            "baseline_score_def456": drift,
+            "client_feature_abc123": eval_values,
+            "external_feature_ghi789": eval_values,
+            "baseline_score_def456": eval_values,
+        }
+    )
+    enriched_train = pd.DataFrame(
+        {
+            "client_feature_abc123": train_values,
+            "external_feature_ghi789": train_values,
+            "baseline_score_def456": train_values,
         }
     )
     train_x = pd.DataFrame(
         {
-            "rep_date": pd.date_range("2020-01-01", periods=200, freq="D"),
-            "client_feature": np.zeros(200),
-            "baseline_score": np.zeros(200),
+            "rep_date": pd.date_range("2020-01-01", periods=n_train, freq="D"),
+            "client_feature": train_values,
+            "baseline_score": train_values,
         }
     )
-    eval_x = pd.DataFrame({"rep_date": dates, "client_feature": drift, "baseline_score": drift})
-    return train_x, eval_x, y, enriched, pd.Series(dates, name="rep_date"), renaming
+    eval_x = pd.DataFrame({"rep_date": dates, "client_feature": eval_values, "baseline_score": eval_values})
+    return train_x, train_y, enriched_train, eval_x, y, enriched, pd.Series(dates, name="rep_date"), renaming
 
 
 def test_check_stability_calculates_psi_for_all_and_keeps_client_features(requests_mock: Mocker):
     url = "https://some.fake.url"
     mock_default_requests(requests_mock, url)
 
-    train_x, eval_x, y, enriched, eval_dates, renaming = _drifting_stability_frames()
+    train_x, train_y, enriched_train, eval_x, y, enriched, eval_dates, renaming = _drifting_stability_frames()
     search_keys = {"rep_date": SearchKey.DATE}
 
     enricher = FeaturesEnricher(
@@ -4785,8 +4796,11 @@ def test_check_stability_calculates_psi_for_all_and_keeps_client_features(reques
     dropped = enricher._check_stability(
         X=train_x,
         eval_set=[(eval_x, y)],
+        enriched_X=enriched_train,
+        y=train_y,
         enriched_eval_set={0: (eval_x, y, enriched, y)},
         eval_set_dates={0: eval_dates},
+        train_dates=train_x["rep_date"],
         search_keys=search_keys,
         stability_threshold=0.2,
         stability_agg_func="max",
@@ -4818,8 +4832,11 @@ def test_check_stability_calculates_psi_for_all_and_keeps_client_features(reques
     dropped_selected = enricher._check_stability(
         X=train_x,
         eval_set=[(eval_x, y)],
+        enriched_X=enriched_train,
+        y=train_y,
         enriched_eval_set={0: (eval_x, y, enriched, y)},
         eval_set_dates={0: eval_dates},
+        train_dates=train_x["rep_date"],
         search_keys=search_keys,
         stability_threshold=0.2,
         stability_agg_func="max",
@@ -4831,6 +4848,104 @@ def test_check_stability_calculates_psi_for_all_and_keeps_client_features(reques
     assert "baseline_score" not in dropped_selected
     assert "baseline_score" in enricher.psi_values
     assert enricher.psi_values["baseline_score"] is not None
+
+
+def test_check_stability_compares_train_to_the_latest_eval_set(requests_mock: Mocker):
+    url = "https://some.fake.url"
+    mock_default_requests(requests_mock, url)
+
+    n = 1200
+    train_dates = pd.date_range("2020-01-01", periods=200, freq="D")
+    early_dates = pd.date_range("2021-01-01", periods=n, freq="D")
+    late_dates = pd.date_range("2024-01-01", periods=n, freq="D")
+    renaming = {"external_feature_ghi789": "external_feature"}
+    enriched_train = pd.DataFrame({"external_feature_ghi789": np.zeros(len(train_dates))})
+    enriched_early = pd.DataFrame({"external_feature_ghi789": np.zeros(n)})
+    enriched_late = pd.DataFrame({"external_feature_ghi789": np.full(n, 100.0)})
+    train_x = pd.DataFrame({"rep_date": train_dates})
+    early_x = pd.DataFrame({"rep_date": early_dates})
+    late_x = pd.DataFrame({"rep_date": late_dates})
+    y_train = pd.Series(np.zeros(len(train_dates)), name="target")
+    y_early = pd.Series(np.zeros(n), name="target")
+    y_late = pd.Series(np.zeros(n), name="target")
+    search_keys = {"rep_date": SearchKey.DATE}
+
+    enricher = FeaturesEnricher(search_keys=search_keys, endpoint=url, logs_enabled=False)
+    enricher.X = train_x
+    enricher.fit_columns_renaming = renaming
+    enricher.fit_select_features = True
+
+    dropped = enricher._check_stability(
+        X=train_x,
+        eval_set=[(early_x, y_early), (late_x, y_late)],
+        enriched_X=enriched_train,
+        y=y_train,
+        enriched_eval_set={
+            0: (early_x, y_early, enriched_early, y_early),
+            1: (late_x, y_late, enriched_late, y_late),
+        },
+        eval_set_dates={
+            0: pd.Series(early_dates, name="rep_date"),
+            1: pd.Series(late_dates, name="rep_date"),
+        },
+        train_dates=pd.Series(train_dates, name="rep_date"),
+        search_keys=search_keys,
+        stability_threshold=0.2,
+        stability_agg_func="max",
+        cat_features=[],
+        model_task_type=ModelTaskType.BINARY,
+    )
+
+    assert "external_feature" in dropped
+    assert enricher.psi_values["external_feature"] > 0.2
+
+
+def test_check_stability_splits_train_when_eval_set_is_missing(requests_mock: Mocker):
+    url = "https://some.fake.url"
+    mock_default_requests(requests_mock, url)
+
+    n = 400
+    dates = pd.date_range("2020-01-01", periods=n, freq="D")
+    half = n // 2
+    shifted = np.concatenate([np.zeros(half), np.full(n - half, 100.0)])
+    renaming = {
+        "external_feature_ghi789": "external_feature",
+        "client_feature_abc123": "client_feature",
+    }
+    enriched_train = pd.DataFrame(
+        {
+            "external_feature_ghi789": shifted,
+            "client_feature_abc123": np.zeros(n),
+        }
+    )
+    train_x = pd.DataFrame({"rep_date": dates, "client_feature": np.zeros(n)})
+    y = pd.Series(np.zeros(n), name="target")
+    search_keys = {"rep_date": SearchKey.DATE}
+
+    enricher = FeaturesEnricher(search_keys=search_keys, endpoint=url, logs_enabled=False)
+    enricher.X = train_x
+    enricher.fit_columns_renaming = renaming
+    enricher.fit_select_features = False
+
+    dropped = enricher._check_stability(
+        X=train_x,
+        eval_set=[],
+        enriched_X=enriched_train,
+        y=y,
+        enriched_eval_set={},
+        eval_set_dates={},
+        train_dates=pd.Series(dates, name="rep_date"),
+        search_keys=search_keys,
+        stability_threshold=0.2,
+        stability_agg_func="max",
+        cat_features=[],
+        model_task_type=ModelTaskType.BINARY,
+    )
+
+    assert "external_feature" in dropped
+    assert "client_feature" not in dropped
+    assert enricher.psi_values["external_feature"] > 0.2
+    assert enricher.psi_values["client_feature"] < 0.2
 
 
 def test_id_columns_validation(requests_mock: Mocker):
