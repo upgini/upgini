@@ -4,7 +4,6 @@ from typing import Dict, List, NamedTuple, Optional, Union
 
 import numpy as np
 import pandas as pd
-from pandas.core.arrays.timedeltas import TimedeltaArray
 from pydantic import BaseModel, __version__ as pydantic_version
 
 from upgini.autofe.operand import OperandKind, OperandValue
@@ -15,6 +14,54 @@ from upgini.autofe.utils import bin_index, bin_index_many, bin_index_vectorized,
 def get_pydantic_version():
     major_version = int(pydantic_version.split(".")[0])
     return major_version
+
+
+# Ticks of each unit in one proleptic Gregorian day. numpy's NaT is int64 min for every unit.
+_DATETIME_DAY_DIVISOR = {
+    "ns": 86_400_000_000_000,
+    "us": 86_400_000_000,
+    "ms": 86_400_000,
+    "s": 86_400,
+    "m": 1_440,
+    "h": 24,
+    "D": 1,
+}
+_NAT_ORDINAL = np.iinfo(np.int64).min
+
+
+def _calendar_day_numbers(series: pd.Series) -> np.ndarray:
+    """Day number since 1970-01-01, NaN where the timestamp is missing.
+
+    Counts days in the series' own resolution. Casting through datetime64[ns] overflows
+    outside that range, and Series.dt.date boxes a Python date per row. A time zone is
+    dropped as wall time, so the day is the local calendar date.
+    """
+    if isinstance(series.dtype, pd.DatetimeTZDtype):
+        series = series.dt.tz_localize(None)
+    values = series.to_numpy(copy=False)
+    unit, step = np.datetime_data(values.dtype)
+    try:
+        divisor = _DATETIME_DAY_DIVISOR[unit] // step
+    except KeyError:
+        raise Exception(f"Unsupported datetime unit: {unit}") from None
+    raw = values.view(np.int64)
+    days = np.floor_divide(raw, np.int64(divisor)).astype(np.float64)
+    days[raw == _NAT_ORDINAL] = np.nan
+    return days
+
+
+def _truncate_years(day_delta: np.ndarray) -> np.ndarray:
+    """Whole 365-day years, truncated toward zero. Non-finite day counts stay NaN."""
+    valid = np.isfinite(day_delta)
+    days = np.zeros(day_delta.shape, dtype=np.int64)
+    days[valid] = day_delta[valid]
+    negative = days < 0
+    quot = np.abs(days) // 365
+    years = quot.astype(np.float64)
+    # Negate the integer quotient so a span shorter than a year stays +0, not -0.
+    years[negative] = -quot[negative]
+    years[~valid] = np.nan
+    return years
 
 
 class DateDiffMixin(BaseModel):
@@ -30,19 +77,12 @@ class DateDiffMixin(BaseModel):
 
         return pd.to_datetime(x, unit=unit, errors="coerce")
 
-    def _convert_diff_to_unit(self, diff: Union[pd.Series, TimedeltaArray]) -> Union[pd.Series, TimedeltaArray]:
+    def _scale_day_delta(self, day_delta: np.ndarray) -> np.ndarray:
         if self.diff_unit == "D":
-            if isinstance(diff, pd.Series) and diff.dtype == "object":
-                return diff.apply(lambda x: None if isinstance(x, float) and np.isnan(x) else x.days)
-            else:
-                return diff / np.timedelta64(1, self.diff_unit)
-        elif self.diff_unit == "Y":
-            if isinstance(diff, TimedeltaArray):
-                return (diff / 365 / 24 / 60 / 60 / 10**9).astype(int)
-            else:
-                return (diff / 365 / 24 / 60 / 60 / 10**9).dt.nanoseconds
-        else:
-            raise Exception(f"Unsupported difference unit: {self.diff_unit}")
+            return day_delta
+        if self.diff_unit == "Y":
+            return _truncate_years(day_delta)
+        raise Exception(f"Unsupported difference unit: {self.diff_unit}")
 
 
 class DateDiff(PandasOperator, DateDiffMixin):
@@ -69,12 +109,21 @@ class DateDiff(PandasOperator, DateDiffMixin):
         left = left.as_series()
         right = right.as_series()
         if left.isna().all() or right.isna().all():
-            return pd.Series([None] * len(left), index=left.index, dtype=np.float64)
+            return pd.Series(np.nan, index=left.index, dtype=np.float64)
 
         left = self._convert_to_date(left, self.left_unit)
         right = self._convert_to_date(right, self.right_unit)
-        diff = self._convert_diff_to_unit(left.dt.date - right.dt.date)
-        return self.__replace_negative(diff)
+        left_days = _calendar_day_numbers(left)
+        right_days = _calendar_day_numbers(right)
+        # Columns from one frame share an index; skip label alignment on that path.
+        if left.index.equals(right.index):
+            day_delta = left_days - right_days
+            index = left.index
+        else:
+            aligned = pd.Series(left_days, index=left.index) - pd.Series(right_days, index=right.index)
+            day_delta = aligned.to_numpy(dtype=np.float64)
+            index = aligned.index
+        return self.__replace_negative(pd.Series(self._scale_day_delta(day_delta), index=index, dtype=np.float64))
 
     def __replace_negative(self, x: Union[pd.DataFrame, pd.Series]):
         if self.replace_negative:

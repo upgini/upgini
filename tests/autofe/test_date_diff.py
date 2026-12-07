@@ -60,6 +60,84 @@ def test_date_diff():
     assert_series_equal(operator.calculate(left=df.date1, right=df.date3).as_series(), expected_result)
 
 
+def test_date_diff_truncates_to_calendar_days():
+    df = pd.DataFrame(
+        {
+            "date1": pd.to_datetime(["2024-01-02 00:30:00", "2024-01-10 23:30:00", None]),
+            "date2": pd.to_datetime(["2024-01-01 23:30:00", "2024-01-01 00:10:00", "2024-01-01 00:00:00"]),
+        }
+    )
+
+    result = DateDiff().calculate(left=df.date1, right=df.date2).as_series()
+
+    assert result.dtype == np.float64
+    assert_series_equal(result, pd.Series([1.0, 9.0, np.nan]))
+
+
+def test_date_diff_pre_epoch_and_timezones():
+    naive = pd.DataFrame(
+        {
+            "date1": pd.to_datetime(["1969-12-31 23:00:00", "1966-10-10 15:30:00"]),
+            "date2": pd.to_datetime(["1970-01-01 01:00:00", "1966-10-09 00:10:00"]),
+        }
+    )
+    result = DateDiff().calculate(left=naive.date1, right=naive.date2).as_series()
+    assert_series_equal(result, pd.Series([-1.0, 1.0]))
+
+    left = pd.Series(pd.to_datetime(["2024-01-02 00:30:00"])).dt.tz_localize("Europe/Berlin")
+    right = pd.Series(pd.to_datetime(["2024-01-01 23:30:00"])).dt.tz_localize("UTC")
+    result = DateDiff().calculate(left=left, right=right).as_series()
+    assert_series_equal(result, pd.Series([1.0]))
+
+
+def test_date_diff_outside_nanosecond_range():
+    left = pd.Series(np.array(["1677-06-15", "1677-09-21", "2262-04-12"], dtype="datetime64[s]"))
+    right = pd.Series(np.array(["1677-06-14", "1677-09-23", "2262-04-11"], dtype="datetime64[s]"))
+    result = DateDiff().calculate(left=left, right=right).as_series()
+    assert result.dtype == np.float64
+    assert_series_equal(result, pd.Series([1.0, -2.0, 1.0]))
+
+    ns_left = pd.Series([pd.Timestamp.min, pd.Timestamp("1677-09-23")])
+    ns_right = pd.Series([pd.Timestamp("1677-09-23"), pd.Timestamp.min])
+    result = DateDiff().calculate(left=ns_left, right=ns_right).as_series()
+    assert_series_equal(result, pd.Series([-2.0, 2.0]))
+
+
+def test_date_diff_years_truncate_toward_zero():
+    base = np.datetime64("2000-01-01", "D")
+    offsets = np.array([364, 365, -400, 0, 10531, -100], dtype="timedelta64[D]")
+    left = pd.Series(base + offsets)
+    right = pd.Series(np.full(len(offsets), base, dtype="datetime64[D]"))
+    result = DateDiff(diff_unit="Y").calculate(left=left, right=right).as_series()
+    assert_series_equal(result, pd.Series([0.0, 1.0, -1.0, 0.0, 28.0, 0.0]))
+    assert not np.signbit(result.to_numpy()[result == 0]).any()
+
+    replaced = DateDiff(diff_unit="Y", replace_negative=True).calculate(left=left, right=right).as_series()
+    assert_series_equal(replaced, pd.Series([0.0, 1.0, np.nan, 0.0, 28.0, 0.0]))
+
+    with_missing = pd.DataFrame(
+        {
+            "date1": ["2022-10-10", "2022-10-10", None],
+            "date2": [
+                pd.Timestamp("1993-12-10").timestamp(),
+                pd.Timestamp("2023-10-10").timestamp(),
+                pd.Timestamp("2020-01-01").timestamp(),
+            ],
+        }
+    )
+    result = (
+        DateDiff(right_unit="s", diff_unit="Y").calculate(left=with_missing.date1, right=with_missing.date2).as_series()
+    )
+    assert_series_equal(result, pd.Series([28.0, -1.0, np.nan]))
+
+
+def test_date_diff_aligns_on_index():
+    left = pd.Series(pd.to_datetime(["2024-01-03", "2024-01-05"]), index=[1, 2])
+    right = pd.Series(pd.to_datetime(["2024-01-01", "2024-01-01"]), index=[2, 1])
+    result = DateDiff().calculate(left=left, right=right).as_series()
+    assert_series_equal(result, pd.Series([2.0, 4.0], index=[1, 2]))
+
+
 def test_date_diff_type2():
     df = pd.DataFrame(
         [
