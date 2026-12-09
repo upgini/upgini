@@ -145,6 +145,8 @@ def enricher(monkeypatch):
     e.bundle = get_custom_bundle()
     e._reported_report_failures = set()
     e.logger = logging.getLogger("report_failure_test")
+    # other tests create Dataset() without a logger, which sets the ROOT logger to FATAL
+    e.logger.setLevel(logging.DEBUG)
     e.capture = _Capture()
     e.logger.handlers = [e.capture]
     e.logger.propagate = False
