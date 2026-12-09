@@ -301,6 +301,7 @@ class FeaturesEnricher(TransformerMixin):
         self.fit_dropped_features: set[str] = set()
         self.fit_search_keys = search_keys
         self.warning_counter = WarningCounter()
+        self._reported_report_failures: set[str] = set()
         self.X: pd.DataFrame | None = None
         self.y: pd.Series | None = None
         self.eval_set: list[tuple] | None = None
@@ -2666,7 +2667,7 @@ class FeaturesEnricher(TransformerMixin):
         features, sources, model_shap, summary, autofe, feature_monthly_psi, feature_monthly_auc = (
             self._report_search_results()
         )
-        search_id = self._search_task.search_task_id if self._search_task is not None else (self.search_id or "")
+        search_id = self._report_search_id()
         return assemble_report_data(
             search_id=search_id,
             search_keys=self._search_key_names(),
@@ -6573,17 +6574,15 @@ if response.status_code == 200:
                 if report_html:
                     if not ipython_available():
                         return
-                    search_id = (
-                        self._search_task.search_task_id if self._search_task is not None else (self.search_id or "")
-                    )
                     return show_button_open_report(
                         report_html,
-                        download_name=f"upgini-report-{search_id}.html",
+                        download_name=f"upgini-report-{self._report_search_id()}.html",
                         display_id=display_id,
                         display_handle=display_handle,
                     )
-            except Exception:
-                self.logger.exception("Failed to generate HTML report, falling back to PDF")
+            except Exception as e:
+                # PDF fallback follows: tell the user only if it fails too
+                self.__log_report_failure("HTML", e, show_to_user=False)
         try:
             eval_sets_drift_df = self._get_eval_sets_drift_summary()
 
@@ -6592,15 +6591,48 @@ if response.status_code == 200:
                 relevant_datasources_df=self.relevant_data_sources,
                 metrics_df=self.metrics,
                 autofe_descriptions_df=self.get_autofe_features_description(),
-                search_id=self._search_task.search_task_id,
+                search_id=self._report_search_id(),
                 email=self.rest_client.get_current_email(),
                 search_keys=self._search_key_names(),
                 eval_sets_drift_df=eval_sets_drift_df,
                 display_id=display_id,
                 display_handle=display_handle,
             )
+        except Exception as e:
+            self.__log_report_failure("PDF", e)
+
+    def _report_search_id(self) -> str:
+        if self._search_task is not None:
+            return self._search_task.search_task_id
+        return self.search_id or ""
+
+    def __log_report_failure(self, report_name: str, error: Exception, show_to_user: bool = True):
+        """Log a failed report rendering with stack trace, root cause and search ids through the enricher
+        logger (sent to Datadog) and, once per enricher, print a notice in the notebook.
+        Never raises, so a broken report can't break fit/transform."""
+        try:
+            root = error
+            for _ in range(10):  # bounded: exception chains can be cyclic
+                cause = root.__cause__ or root.__context__
+                if cause is None:
+                    break
+                root = cause
+            root_cause = f"{type(root).__name__}: {root}"
+            search_id = self._report_search_id()
+            with MDC(
+                correlation_id=self._get_trace_id(),
+                search_id=search_id,
+                search_task_id=search_id,
+                report_type=report_name,
+                error_type=type(error).__name__,
+                root_cause=root_cause,
+            ):
+                self.logger.exception(self.bundle.get("REPORT_FAILED").format(report_name, search_id, root_cause))
+            if show_to_user and report_name not in self._reported_report_failures:
+                self._reported_report_failures.add(report_name)
+                print(self.bundle.get("REPORT_FAILED_VISIBLE").format(report_name))
         except Exception:
-            pass
+            self.logger.exception("Failed to log report failure")
 
     def _get_eval_sets_drift_summary(self) -> Optional[pd.DataFrame]:
         """

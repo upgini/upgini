@@ -5,7 +5,7 @@ import textwrap
 import urllib.parse
 import uuid
 from datetime import datetime, timezone
-from io import StringIO
+from io import BytesIO
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -338,14 +338,11 @@ def show_button_open_report(
 ):
     if not ipython_available():
         return
-    try:
-        return _display_html_button(
-            _report_button_html(source, title, download_name),
-            display_id=display_id,
-            display_handle=display_handle,
-        )
-    except Exception:
-        pass
+    return _display_html_button(
+        _report_button_html(source, title, download_name),
+        display_id=display_id,
+        display_handle=display_handle,
+    )
 
 
 def _report_button_html(source: str, title: str = "Open full report", download_name: Optional[str] = None) -> str:
@@ -382,27 +379,29 @@ def _display_html_button(html: str, display_id: Optional[str] = None, display_ha
 def show_button_download_pdf(
     source: str, title="\U0001f4ca Download PDF report", display_id: Optional[str] = None, display_handle=None
 ):
+    """Errors are not swallowed: the caller logs them (FeaturesEnricher logger, sent to Datadog)."""
     download_name = f"upgini-report-{uuid.uuid4()}.pdf"
 
-    # from weasyprint import HTML
+    from xhtml2pdf import pisa
 
-    # html = HTML(string=source)
-    # html.write_pdf(file_name)
-    try:
-        from xhtml2pdf import pisa
+    def write_pdf(path: Path):
+        with path.open("wb") as output:
+            result = pisa.CreatePDF(
+                # xhtml2pdf>=0.2.2x (html5lib) rejects `encoding` together with a str source
+                src=BytesIO(source.encode("utf-8")),
+                dest=output,
+                encoding="UTF-8",
+            )
+        # non-fatal xhtml2pdf errors (CSS, images) still produce a usable PDF
+        if result.err and path.stat().st_size == 0:
+            raise RuntimeError(f"xhtml2pdf failed with {result.err} error(s) and produced no PDF")
 
-        def write_pdf(path: Path):
-            with path.open("wb") as output:
-                pisa.CreatePDF(src=StringIO(source), dest=output, encoding="UTF-8")
-
-        payload = _base64_from_tempfile(".pdf", write_pdf)
-        return _display_html_button(
-            _html_action_button(title, f"data:application/pdf;base64,{payload}", download_name=download_name),
-            display_id=display_id,
-            display_handle=display_handle,
-        )
-    except Exception:
-        pass
+    payload = _base64_from_tempfile(".pdf", write_pdf)
+    return _display_html_button(
+        _html_action_button(title, f"data:application/pdf;base64,{payload}", download_name=download_name),
+        display_id=display_id,
+        display_handle=display_handle,
+    )
 
 
 def show_request_quote_button(is_registered: bool):
