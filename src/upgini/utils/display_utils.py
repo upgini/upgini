@@ -1,4 +1,5 @@
 import base64
+import logging
 import math
 import tempfile
 import textwrap
@@ -210,7 +211,7 @@ def make_html_report(
                     text-align: center;
                     padding-top: 7pt;
                     font-size: 15pt;
-                    height: 38pt;
+                    height: 33pt;
                 }}
 
                 h1 {{
@@ -376,6 +377,15 @@ def _display_html_button(html: str, display_id: Optional[str] = None, display_ha
     return display(HTML(html), display_id=display_id)
 
 
+def _pdf_resource_kwargs() -> dict:
+    """xhtml2pdf>=0.2.20 confines local reads to the working dir: allow the bundled Roboto font dir."""
+    try:
+        from xhtml2pdf.config.resources import ResourceAccessPolicy
+    except ImportError:  # older xhtml2pdf has no resource policy
+        return {}
+    return {"resource_policy": ResourceAccessPolicy(extra_roots=(Path(__file__).resolve().parent,))}
+
+
 def show_button_download_pdf(
     source: str, title="\U0001f4ca Download PDF report", display_id: Optional[str] = None, display_handle=None
 ):
@@ -385,13 +395,24 @@ def show_button_download_pdf(
     from xhtml2pdf import pisa
 
     def write_pdf(path: Path):
-        with path.open("wb") as output:
-            result = pisa.CreatePDF(
-                # xhtml2pdf>=0.2.2x (html5lib) rejects `encoding` together with a str source
-                src=BytesIO(source.encode("utf-8")),
-                dest=output,
-                encoding="UTF-8",
-            )
+        # xhtml2pdf logs CSS/font/frame warnings that are irrelevant to the user and would otherwise
+        # be printed into the notebook output. Errors are still reported via result.err below.
+        pdf_logger = logging.getLogger("xhtml2pdf")
+        prev_level, prev_propagate = pdf_logger.level, pdf_logger.propagate
+        pdf_logger.setLevel(logging.CRITICAL + 1)
+        pdf_logger.propagate = False
+        try:
+            with path.open("wb") as output:
+                result = pisa.CreatePDF(
+                    # xhtml2pdf>=0.2.2x (html5lib) rejects `encoding` together with a str source
+                    src=BytesIO(source.encode("utf-8")),
+                    dest=output,
+                    encoding="UTF-8",
+                    **_pdf_resource_kwargs(),
+                )
+        finally:
+            pdf_logger.setLevel(prev_level)
+            pdf_logger.propagate = prev_propagate
         # non-fatal xhtml2pdf errors (CSS, images) still produce a usable PDF
         if result.err and path.stat().st_size == 0:
             raise RuntimeError(f"xhtml2pdf failed with {result.err} error(s) and produced no PDF")
