@@ -298,6 +298,8 @@ class _RestClient:
     STOP_ADS_MANAGEMENT_TASK_URI_FMT = "private/api/v2/ads/management-task/{0}/stop"
     UNION_SEARCH_TASKS_URI_FMT = SERVICE_ROOT_V2 + "search/merge"
     UPLOAD_AUTOFE_MODEL_URI_FMT = "private/api/v2/autofe/model/upload"
+    # Routed by APIM to online-transform (same Authorization: API_KEY / refresh token as inference).
+    API_REQUEST_PACKAGES_URI = "api/api_request_packages"
 
     ACCESS_TOKEN_HEADER_NAME = "Authorization"
     CONTENT_TYPE_HEADER_NAME = "Content-Type"
@@ -798,6 +800,48 @@ class _RestClient:
     def union_search_tasks(self, request: dict, trace_id: str):
         api_path = self.UNION_SEARCH_TASKS_URI_FMT
         return self._with_unauth_retry(lambda: self._send_post_req(api_path, trace_id, request, result_format=None))
+
+    def create_api_request_package(self, request: dict, trace_id: str):
+        return self._send_online_api_key_json_req(
+            "POST", self.API_REQUEST_PACKAGES_URI, trace_id, json_body=request
+        )
+
+    def list_api_request_packages(
+        self, target_user_email: str, trace_id: str, search_id: Optional[str] = None
+    ):
+        params = {"target_user_email": target_user_email}
+        if search_id:
+            params["search_id"] = search_id
+        return self._send_online_api_key_json_req(
+            "GET", self.API_REQUEST_PACKAGES_URI, trace_id, params=params
+        )
+
+    def _send_online_api_key_json_req(
+        self,
+        method: str,
+        api_path: str,
+        trace_id: str,
+        json_body: Optional[dict] = None,
+        params: Optional[dict] = None,
+    ):
+        """Call OT-backed APIM routes that expect Authorization = refresh token (API_KEY)."""
+        headers = {
+            self.ACCESS_TOKEN_HEADER_NAME: self._refresh_token,
+            self.CONTENT_TYPE_HEADER_NAME: self.CONTENT_TYPE_HEADER_VALUE_JSON,
+            self.USER_AGENT_HEADER_NAME: self.USER_AGENT_HEADER_VALUE,
+            self.TRACE_ID_HEADER_NAME: trace_id,
+        }
+        url = urljoin(self._service_endpoint, api_path)
+        response = requests.request(
+            method=method,
+            url=url,
+            headers=headers,
+            json=json_body,
+            params=params,
+        )
+        if response.status_code >= 400:
+            raise HttpError(response.text, status_code=response.status_code)
+        return response.json()
 
     def upload_autofe_model(self, file_path: str, metadata: dict, trace_id: str):
         api_path = self.UPLOAD_AUTOFE_MODEL_URI_FMT
