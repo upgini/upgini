@@ -487,8 +487,7 @@ class DataSourcePublisher:
     ) -> dict:
         """Create an online API request package for a user (optional search_id scope).
 
-        Packages are stored in Scylla and enforced by online-transform.
-        Requires APIM route ``api/api_request_packages`` → OT.
+        Persists via ADSM → Scylla. Online-transform only reads/increments usage.
         """
         if not target_user_email:
             raise Exception("Empty target user email")
