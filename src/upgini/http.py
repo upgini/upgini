@@ -298,7 +298,6 @@ class _RestClient:
     STOP_ADS_MANAGEMENT_TASK_URI_FMT = "private/api/v2/ads/management-task/{0}/stop"
     UNION_SEARCH_TASKS_URI_FMT = SERVICE_ROOT_V2 + "search/merge"
     UPLOAD_AUTOFE_MODEL_URI_FMT = "private/api/v2/autofe/model/upload"
-    # Prod OT via APIM /online (same gateway as http_inference_trigger), not ADSM.
     ONLINE_SERVICE_ROOT = "online/"
     CREATE_API_REQUEST_PACKAGE_URI = ONLINE_SERVICE_ROOT + "api/create_api_request_package"
     LIST_API_REQUEST_PACKAGES_URI = ONLINE_SERVICE_ROOT + "api/list_api_request_packages"
