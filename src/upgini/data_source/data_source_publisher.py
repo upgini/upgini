@@ -487,7 +487,8 @@ class DataSourcePublisher:
     ) -> dict:
         """Create an online API request package for a user (optional search_id scope).
 
-        Persists via ADSM → Scylla. Online-transform only reads/increments usage.
+        Calls prod OT manage API (``online/api/create_api_request_package`` → Scylla).
+        Requires API_KEY with ads-manager-admin role.
         """
         if not target_user_email:
             raise Exception("Empty target user email")
@@ -515,7 +516,7 @@ class DataSourcePublisher:
         target_user_email: str,
         search_id: Optional[str] = None,
     ) -> dict:
-        """List API request packages and active remaining quota for a user."""
+        """List API request packages and remaining quota via prod OT manage API."""
         if not target_user_email:
             raise Exception("Empty target user email")
         response = self._rest_client.list_api_request_packages(
