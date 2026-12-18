@@ -476,6 +476,55 @@ class DataSourcePublisher:
         print(response)
         return response
 
+    def create_api_request_package(
+        self,
+        target_user_email: str,
+        total_requests: int,
+        valid_from: str,
+        valid_to: str,
+        package_type: str = "Paid",
+        search_id: Optional[str] = None,
+    ) -> dict:
+        """Create an online API request package for a user (optional search_id scope).
+
+        Calls prod OT manage API (``online/api/create_api_request_package`` → Scylla).
+        Requires API_KEY with ads-manager-admin role.
+        """
+        if not target_user_email:
+            raise Exception("Empty target user email")
+        if total_requests is None or int(total_requests) <= 0:
+            raise Exception("total_requests must be a positive integer")
+        if not valid_from or not valid_to:
+            raise Exception("valid_from and valid_to are required (ISO-8601)")
+
+        request: Dict[str, Union[str, int]] = {
+            "target_user_email": target_user_email,
+            "total_requests": int(total_requests),
+            "valid_from": valid_from,
+            "valid_to": valid_to,
+            "package_type": package_type,
+        }
+        if isinstance(search_id, str) and search_id.strip():
+            request["search_id"] = search_id.strip()
+
+        response = self._rest_client.create_api_request_package(request, "trace_id")
+        print(response)
+        return response
+
+    def list_api_request_packages(
+        self,
+        target_user_email: str,
+        search_id: Optional[str] = None,
+    ) -> dict:
+        """List API request packages and remaining quota via prod OT manage API."""
+        if not target_user_email:
+            raise Exception("Empty target user email")
+        response = self._rest_client.list_api_request_packages(
+            target_user_email, "trace_id", search_id=search_id
+        )
+        print(response)
+        return response
+
     def reannounce_all_ads(self):
         trace_id = str(uuid.uuid4())
         with MDC(trace_id=trace_id):
