@@ -450,52 +450,6 @@ class DataSourcePublisher:
 
         print("All ADS-es successfully uploaded")
 
-    def union_search_tasks(
-        self,
-        search_ids: List[str],
-        target_user_email: str,
-        selected_features: Optional[List[str]] = None,
-        exclude_features: Optional[List[str]] = None,
-        search_avg_date: Optional[str] = None,
-        available_only_from_russia: Optional[bool] = None,
-    ) -> str:
-        return self._admin_service().union_search_tasks(
-            search_ids,
-            target_user_email,
-            selected_features=selected_features,
-            exclude_features=exclude_features,
-            search_avg_date=search_avg_date,
-            available_only_from_russia=available_only_from_russia,
-        )
-
-    def create_api_request_package(
-        self,
-        target_user_email: str,
-        total_requests: int,
-        valid_from: str,
-        valid_to: str,
-        package_type: str = "Paid",
-        search_id: Optional[str] = None,
-    ) -> dict:
-        return self._admin_service().create_api_request_package(
-            target_user_email=target_user_email,
-            total_requests=total_requests,
-            valid_from=valid_from,
-            valid_to=valid_to,
-            package_type=package_type,
-            search_id=search_id,
-        )
-
-    def list_api_request_packages(
-        self,
-        target_user_email: str,
-        search_id: Optional[str] = None,
-    ) -> dict:
-        return self._admin_service().list_api_request_packages(
-            target_user_email=target_user_email,
-            search_id=search_id,
-        )
-
     def reannounce_all_ads(self):
         trace_id = str(uuid.uuid4())
         with MDC(trace_id=trace_id):

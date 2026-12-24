@@ -272,24 +272,42 @@ def test_upload_autofe_model_surfaces_error_payload(tmp_path):
         )
 
 
-def test_publisher_admin_methods_delegate_to_adsm_admin_service():
-    publisher = DataSourcePublisher.__new__(DataSourcePublisher)
-    publisher._rest_client = _AdminClient()
-    publisher.logger = logging.getLogger("muted_logger")
-    publisher.logger.setLevel("FATAL")
+def test_admin_search_and_package_methods_live_on_adsm_admin_service():
+    service = _admin_service()
 
-    search_id = publisher.union_search_tasks(["search-a"], "user@example.com")
-    package = publisher.create_api_request_package(
+    search_id = service.union_search_tasks(["search-a"], "user@example.com")
+    package = service.create_api_request_package(
         target_user_email="crmcalls@example.com",
         total_requests=2,
         valid_from="2026-01-01T00:00:00Z",
         valid_to="2026-12-31T23:59:59Z",
     )
-    listed = publisher.list_api_request_packages(target_user_email="crmcalls@example.com")
+    listed = service.list_api_request_packages(target_user_email="crmcalls@example.com")
 
     assert search_id == "merged-search-id"
     assert package == {"package_id": "pkg-1"}
     assert listed == {"packages": []}
+    assert not hasattr(DataSourcePublisher, "union_search_tasks")
+    assert not hasattr(DataSourcePublisher, "create_api_request_package")
+    assert not hasattr(DataSourcePublisher, "list_api_request_packages")
+
+
+def test_publisher_upload_autofe_model_still_delegates(tmp_path):
+    publisher = DataSourcePublisher.__new__(DataSourcePublisher)
+    publisher._rest_client = _AdminClient()
+    publisher.logger = logging.getLogger("muted_logger")
+    publisher.logger.setLevel("FATAL")
+    model_path = tmp_path / "model.cbm"
+    model_path.write_bytes(b"model")
+
+    publisher.upload_autofe_model(
+        file_path=str(model_path),
+        name="score-model",
+        input_names=["f1"],
+        search_id="search-1",
+    )
+
+    assert publisher._rest_client.upload_args["file_path"] == str(model_path)
 
 
 def test_adsm_admin_service_init_matches_publisher(requests_mock: Mocker):
