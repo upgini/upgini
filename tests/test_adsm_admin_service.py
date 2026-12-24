@@ -290,24 +290,9 @@ def test_admin_search_and_package_methods_live_on_adsm_admin_service():
     assert not hasattr(DataSourcePublisher, "union_search_tasks")
     assert not hasattr(DataSourcePublisher, "create_api_request_package")
     assert not hasattr(DataSourcePublisher, "list_api_request_packages")
-
-
-def test_publisher_upload_autofe_model_still_delegates(tmp_path):
-    publisher = DataSourcePublisher.__new__(DataSourcePublisher)
-    publisher._rest_client = _AdminClient()
-    publisher.logger = logging.getLogger("muted_logger")
-    publisher.logger.setLevel("FATAL")
-    model_path = tmp_path / "model.cbm"
-    model_path.write_bytes(b"model")
-
-    publisher.upload_autofe_model(
-        file_path=str(model_path),
-        name="score-model",
-        input_names=["f1"],
-        search_id="search-1",
-    )
-
-    assert publisher._rest_client.upload_args["file_path"] == str(model_path)
+    assert not hasattr(DataSourcePublisher, "upload_autofe_model")
+    assert not hasattr(DataSourcePublisher, "_admin_service")
+    assert hasattr(AdsmAdminService, "upload_autofe_model")
 
 
 def test_adsm_admin_service_init_matches_publisher(requests_mock: Mocker):

@@ -8,7 +8,6 @@ from typing import Dict, List, Literal, Optional, Union
 
 import pandas as pd
 
-from upgini.ads_management.adsm_admin_service import AdsmAdminService
 from upgini.errors import HttpError, ValidationError
 from upgini.http import LoggerFactory, get_rest_client
 from upgini.mdc import MDC
@@ -46,13 +45,6 @@ class DataSourcePublisher:
         else:
             self.logger = logging.getLogger("muted_logger")
             self.logger.setLevel("FATAL")
-
-    def _admin_service(self) -> AdsmAdminService:
-        # Compatibility path for callers that still invoke admin methods on this class.
-        admin = AdsmAdminService.__new__(AdsmAdminService)
-        admin._rest_client = self._rest_client
-        admin.logger = self.logger
-        return admin
 
     def place(
             self,
@@ -465,28 +457,6 @@ class DataSourcePublisher:
                     raise Exception("Failed to reannounce all ADS: " + status_response["errorMessage"])
             except Exception:
                 self.logger.exception("Failed to reannounce all ADS-es")
-
-    def upload_autofe_model(
-        self,
-        file_path: str,
-        name: str,
-        input_names: List[str],
-        search_id: str,
-        date_column: Optional[str] = None,
-        score_name: Optional[str] = None,
-        model_type: Optional[Literal["ONNX", "CATBOOST"]] = None,
-        description: str = "",
-    ):
-        return self._admin_service().upload_autofe_model(
-            file_path=file_path,
-            name=name,
-            input_names=input_names,
-            search_id=search_id,
-            date_column=date_column,
-            score_name=score_name,
-            model_type=model_type,
-            description=description,
-        )
 
     def validate_secondary_search_key(self,
                                       search_keys: Dict[str, SearchKey],
