@@ -1,0 +1,300 @@
+import logging
+
+import pytest
+from requests_mock import Mocker
+
+from upgini.ads_management.adsm_admin_service import AdsmAdminService
+from upgini.data_source.data_source_publisher import DataSourcePublisher
+from upgini.http import _RestClient
+
+
+class _AdminClient:
+    def __init__(self):
+        self.request = None
+        self.list_args = None
+        self.upload_args = None
+        self.create_response = {"package_id": "pkg-1"}
+        self.list_response = {"packages": []}
+        self.upload_response = "model-uploaded"
+
+    def union_search_tasks(self, request, trace_id):
+        self.request = request
+        return "merged-search-id"
+
+    def create_api_request_package(self, request, trace_id):
+        self.request = request
+        return self.create_response
+
+    def list_api_request_packages(self, target_user_email, trace_id, search_id=None):
+        self.list_args = {
+            "target_user_email": target_user_email,
+            "trace_id": trace_id,
+            "search_id": search_id,
+        }
+        return self.list_response
+
+    def upload_autofe_model(self, file_path, metadata, trace_id):
+        self.upload_args = {
+            "file_path": file_path,
+            "metadata": metadata,
+            "trace_id": trace_id,
+        }
+        return self.upload_response
+
+
+def _admin_service() -> AdsmAdminService:
+    service = AdsmAdminService.__new__(AdsmAdminService)
+    service._rest_client = _AdminClient()
+    service.logger = logging.getLogger("muted_logger")
+    service.logger.setLevel("FATAL")
+    return service
+
+
+def test_union_search_tasks_sends_search_avg_date():
+    service = _admin_service()
+
+    search_id = service.union_search_tasks(
+        ["search-a", "search-b"],
+        "user@example.com",
+        search_avg_date=" 2024-06-15 ",
+    )
+
+    assert search_id == "merged-search-id"
+    assert service._rest_client.request == {
+        "search_task_ids": ["search-a", "search-b"],
+        "target_user_email": "user@example.com",
+        "search_avg_date": "2024-06-15",
+    }
+
+
+def test_union_search_tasks_omits_blank_search_avg_date():
+    service = _admin_service()
+
+    service.union_search_tasks(["search-a"], "user@example.com", search_avg_date="  ")
+
+    assert "search_avg_date" not in service._rest_client.request
+
+
+def test_union_search_tasks_sends_available_only_from_russia():
+    service = _admin_service()
+
+    search_id = service.union_search_tasks(
+        ["search-a", "search-b"],
+        "user@example.com",
+        available_only_from_russia=True,
+    )
+
+    assert search_id == "merged-search-id"
+    assert service._rest_client.request == {
+        "search_task_ids": ["search-a", "search-b"],
+        "target_user_email": "user@example.com",
+        "available_only_from_russia": True,
+    }
+
+
+def test_union_search_tasks_sends_available_only_from_russia_false():
+    service = _admin_service()
+
+    service.union_search_tasks(
+        ["search-a"],
+        "user@example.com",
+        available_only_from_russia=False,
+    )
+
+    assert service._rest_client.request["available_only_from_russia"] is False
+
+
+def test_union_search_tasks_omits_available_only_from_russia_when_unset():
+    service = _admin_service()
+
+    service.union_search_tasks(["search-a"], "user@example.com")
+
+    assert "available_only_from_russia" not in service._rest_client.request
+
+
+def test_union_search_tasks_requires_email():
+    service = _admin_service()
+    with pytest.raises(Exception, match="Empty target user email"):
+        service.union_search_tasks(["search-a"], "")
+
+
+def test_create_api_request_package_builds_request():
+    service = _admin_service()
+
+    response = service.create_api_request_package(
+        target_user_email="crmcalls@example.com",
+        total_requests=10000,
+        valid_from="2026-01-01T00:00:00Z",
+        valid_to="2026-12-31T23:59:59Z",
+        package_type="Trial",
+        search_id=" search-1 ",
+    )
+
+    assert response == {"package_id": "pkg-1"}
+    assert service._rest_client.request == {
+        "target_user_email": "crmcalls@example.com",
+        "total_requests": 10000,
+        "valid_from": "2026-01-01T00:00:00Z",
+        "valid_to": "2026-12-31T23:59:59Z",
+        "package_type": "Trial",
+        "search_id": "search-1",
+    }
+
+
+def test_create_api_request_package_omits_blank_search_id():
+    service = _admin_service()
+
+    service.create_api_request_package(
+        target_user_email="crmcalls@example.com",
+        total_requests=1,
+        valid_from="2026-01-01T00:00:00Z",
+        valid_to="2026-12-31T23:59:59Z",
+        search_id="  ",
+    )
+
+    assert "search_id" not in service._rest_client.request
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"target_user_email": "", "total_requests": 1, "valid_from": "a", "valid_to": "b"},
+        {
+            "target_user_email": "u@example.com",
+            "total_requests": 0,
+            "valid_from": "a",
+            "valid_to": "b",
+        },
+        {
+            "target_user_email": "u@example.com",
+            "total_requests": 1,
+            "valid_from": "",
+            "valid_to": "b",
+        },
+    ],
+)
+def test_create_api_request_package_validates_input(kwargs):
+    service = _admin_service()
+    with pytest.raises(Exception):
+        service.create_api_request_package(**kwargs)
+
+
+def test_list_api_request_packages_forwards_args():
+    service = _admin_service()
+
+    response = service.list_api_request_packages(
+        target_user_email="crmcalls@example.com",
+        search_id="search-1",
+    )
+
+    assert response == {"packages": []}
+    assert service._rest_client.list_args == {
+        "target_user_email": "crmcalls@example.com",
+        "trace_id": "trace_id",
+        "search_id": "search-1",
+    }
+
+
+def test_list_api_request_packages_requires_email():
+    service = _admin_service()
+    with pytest.raises(Exception, match="Empty target user email"):
+        service.list_api_request_packages(target_user_email="")
+
+
+def test_upload_autofe_model_forwards_metadata(tmp_path):
+    service = _admin_service()
+    model_path = tmp_path / "model.cbm"
+    model_path.write_bytes(b"model")
+
+    service.upload_autofe_model(
+        file_path=str(model_path),
+        name="score-model",
+        input_names=["f1", "f2"],
+        search_id="search-1",
+        date_column="event_date",
+        score_name="score",
+        model_type="CATBOOST",
+        description="demo",
+    )
+
+    assert service._rest_client.upload_args["file_path"] == str(model_path)
+    assert service._rest_client.upload_args["metadata"] == {
+        "modelName": "score-model",
+        "inputNames": ["f1", "f2"],
+        "dateColumn": "event_date",
+        "scoreName": "score",
+        "searchTaskId": "search-1",
+        "modelType": "CATBOOST",
+        "description": "demo",
+    }
+
+
+def test_upload_autofe_model_rejects_invalid_type():
+    service = _admin_service()
+    with pytest.raises(ValueError, match="Invalid model type"):
+        service.upload_autofe_model(
+            file_path="model.cbm",
+            name="score-model",
+            input_names=["f1"],
+            search_id="search-1",
+            model_type="SKLEARN",
+        )
+
+
+def test_upload_autofe_model_surfaces_error_payload(tmp_path):
+    service = _admin_service()
+    service._rest_client.upload_response = "ERROR: upload failed"
+    model_path = tmp_path / "model.cbm"
+    model_path.write_bytes(b"model")
+
+    with pytest.raises(Exception, match="ERROR: upload failed"):
+        service.upload_autofe_model(
+            file_path=str(model_path),
+            name="score-model",
+            input_names=["f1"],
+            search_id="search-1",
+        )
+
+
+def test_publisher_admin_methods_delegate_to_adsm_admin_service():
+    publisher = DataSourcePublisher.__new__(DataSourcePublisher)
+    publisher._rest_client = _AdminClient()
+    publisher.logger = logging.getLogger("muted_logger")
+    publisher.logger.setLevel("FATAL")
+
+    search_id = publisher.union_search_tasks(["search-a"], "user@example.com")
+    package = publisher.create_api_request_package(
+        target_user_email="crmcalls@example.com",
+        total_requests=2,
+        valid_from="2026-01-01T00:00:00Z",
+        valid_to="2026-12-31T23:59:59Z",
+    )
+    listed = publisher.list_api_request_packages(target_user_email="crmcalls@example.com")
+
+    assert search_id == "merged-search-id"
+    assert package == {"package_id": "pkg-1"}
+    assert listed == {"packages": []}
+
+
+def test_adsm_admin_service_init_matches_publisher(requests_mock: Mocker):
+    backend = "https://search.example.test"
+    api_key = "ops-api-key"
+    requests_mock.post(
+        backend + "/private/api/v2/security/refresh_access_token",
+        json={"access_token": "adsm-access-token"},
+    )
+
+    service = AdsmAdminService(api_key=api_key, endpoint=backend, logs_enabled=False)
+    publisher = DataSourcePublisher(api_key=api_key, endpoint=backend, logs_enabled=False)
+
+    assert isinstance(service._rest_client, _RestClient)
+    assert service._rest_client is publisher._rest_client
+    assert service.logger.name == "muted_logger"
+
+
+def test_package_imports_adsm_admin_service():
+    import upgini
+    from upgini.ads_management import AdsmAdminService as ImportedAdminService
+
+    assert upgini is not None
+    assert ImportedAdminService is AdsmAdminService
