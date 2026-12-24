@@ -5,6 +5,7 @@ from requests_mock import Mocker
 
 from upgini.ads_management.adsm_admin_service import AdsmAdminService
 from upgini.data_source.data_source_publisher import DataSourcePublisher
+from upgini.errors import HttpError, UnauthorizedError
 from upgini.http import _RestClient
 
 
@@ -16,6 +17,15 @@ class _AdminClient:
         self.create_response = {"package_id": "pkg-1"}
         self.list_response = {"packages": []}
         self.upload_response = "model-uploaded"
+        self.update_response = {
+            "email": "test.account@example.com",
+            "available_only_from_russia": False,
+            "mask_feature_values": True,
+            "stub_inference": False,
+            "internal": False,
+            "demo_user": False,
+        }
+        self.update_error = None
 
     def union_search_tasks(self, request, trace_id):
         self.request = request
@@ -40,6 +50,12 @@ class _AdminClient:
             "trace_id": trace_id,
         }
         return self.upload_response
+
+    def update_user_flags(self, request, trace_id):
+        self.request = request
+        if self.update_error is not None:
+            raise self.update_error
+        return self.update_response
 
 
 def _admin_service() -> AdsmAdminService:
@@ -290,6 +306,163 @@ def test_adsm_admin_service_init_matches_publisher(requests_mock: Mocker):
     assert isinstance(service._rest_client, _RestClient)
     assert service._rest_client is publisher._rest_client
     assert service.logger.name == "muted_logger"
+
+
+def test_update_user_requires_email():
+    service = _admin_service()
+    with pytest.raises(Exception, match="Empty target user email"):
+        service.update_user("")
+    with pytest.raises(Exception, match="Empty target user email"):
+        service.update_user("   ")
+
+
+def test_update_user_omits_unset_fields():
+    service = _admin_service()
+
+    response = service.update_user("test.account@example.com", mask_feature_values=True)
+
+    assert response["mask_feature_values"] is True
+    assert service._rest_client.request == {
+        "email": "test.account@example.com",
+        "mask_feature_values": True,
+    }
+    assert "available_only_from_russia" not in service._rest_client.request
+    assert "stub_inference" not in service._rest_client.request
+    assert "internal" not in service._rest_client.request
+    assert "demo_user" not in service._rest_client.request
+    assert "parent_user" not in service._rest_client.request
+
+
+def test_update_user_sends_false_flags_when_passed():
+    service = _admin_service()
+
+    service.update_user(
+        "test.account@example.com",
+        available_only_from_russia=False,
+        stub_inference=False,
+        internal=False,
+        demo_user=False,
+    )
+
+    assert service._rest_client.request == {
+        "email": "test.account@example.com",
+        "available_only_from_russia": False,
+        "stub_inference": False,
+        "internal": False,
+        "demo_user": False,
+    }
+
+
+def test_update_user_passes_parent_email():
+    service = _admin_service()
+    service._rest_client.update_response["parent_user"] = "parent@example.com"
+
+    response = service.update_user(
+        "test.account@example.com",
+        parent_user="parent@example.com",
+    )
+
+    assert response["parent_user"] == "parent@example.com"
+    assert service._rest_client.request == {
+        "email": "test.account@example.com",
+        "parent_user": "parent@example.com",
+    }
+
+
+def test_update_user_surfaces_adsm_error():
+    service = _admin_service()
+    service._rest_client.update_error = HttpError('{"userMessage":"parent_user is invalid"}', 400)
+
+    with pytest.raises(HttpError, match="parent_user is invalid") as exc:
+        service.update_user("test.account@example.com", parent_user="missing@example.com")
+
+    assert exc.value.status_code == 400
+
+
+def _mock_refresh(requests_mock: Mocker, backend: str):
+    requests_mock.post(
+        backend + "/private/api/v2/security/refresh_access_token",
+        json={"access_token": "adsm-access-token"},
+    )
+
+
+def test_rest_client_update_user_flags_patches_adsm(requests_mock: Mocker):
+    backend = "https://search.example.flags"
+    api_key = "ops-api-key"
+    flags_url = backend + "/public/api/v1/user/flags"
+    _mock_refresh(requests_mock, backend)
+    requests_mock.patch(
+        flags_url,
+        json={
+            "email": "test.account@example.com",
+            "available_only_from_russia": False,
+            "mask_feature_values": True,
+            "stub_inference": False,
+            "internal": False,
+            "demo_user": False,
+            "parent_user": "parent@example.com",
+        },
+    )
+    client = _RestClient(backend, api_key)
+
+    response = client.update_user_flags(
+        {
+            "email": "test.account@example.com",
+            "mask_feature_values": True,
+            "parent_user": "parent@example.com",
+        },
+        "trace-flags",
+    )
+
+    assert response["parent_user"] == "parent@example.com"
+    patch_calls = [r for r in requests_mock.request_history if r.url == flags_url]
+    assert len(patch_calls) == 1
+    request = patch_calls[0]
+    assert request.method == "PATCH"
+    assert request.headers["Authorization"] == "Bearer adsm-access-token"
+    assert request.headers["Authorization"] != "Bearer " + api_key
+    assert request.headers["Accept"] == "application/json"
+    assert request.headers["Trace-Id"] == "trace-flags"
+    assert request.json() == {
+        "email": "test.account@example.com",
+        "mask_feature_values": True,
+        "parent_user": "parent@example.com",
+    }
+
+
+def test_rest_client_update_user_flags_raises_http_error(requests_mock: Mocker):
+    backend = "https://search.example.flags-error"
+    flags_url = backend + "/public/api/v1/user/flags"
+    _mock_refresh(requests_mock, backend)
+    requests_mock.patch(
+        flags_url,
+        status_code=404,
+        text='{"userMessage":"Oh! Server did something wrong, please try again later"}',
+    )
+    client = _RestClient(backend, "ops-api-key")
+
+    with pytest.raises(HttpError) as exc:
+        client.update_user_flags({"email": "missing@example.com"}, "trace-404")
+
+    assert exc.value.status_code == 404
+    assert "Oh! Server did something wrong" in str(exc.value)
+
+
+def test_rest_client_update_user_flags_raises_unauthorized(requests_mock: Mocker):
+    backend = "https://search.example.flags-401"
+    flags_url = backend + "/public/api/v1/user/flags"
+    _mock_refresh(requests_mock, backend)
+    requests_mock.patch(
+        flags_url,
+        status_code=401,
+        text='{"userMessage":"Invalid authorization. Check your API Key or re-authorize via email to get new API key"}',
+    )
+    client = _RestClient(backend, "ops-api-key")
+
+    with pytest.raises(UnauthorizedError) as exc:
+        client.update_user_flags({"email": "test.account@example.com"}, "trace-401")
+
+    assert exc.value.status_code == 401
 
 
 def test_package_imports_adsm_admin_service():

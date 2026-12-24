@@ -132,3 +132,44 @@ class AdsmAdminService:
             except Exception:
                 self.logger.exception("Failed to upload autofe model")
                 raise
+
+    def update_user(
+        self,
+        email: str,
+        available_only_from_russia: Optional[bool] = None,
+        mask_feature_values: Optional[bool] = None,
+        stub_inference: Optional[bool] = None,
+        internal: Optional[bool] = None,
+        demo_user: Optional[bool] = None,
+        parent_user: Optional[str] = None,
+    ) -> dict:
+        """Patch another user's flags through ADSM. Omitted fields stay unchanged.
+
+        Requires an API_KEY whose access JWT includes the ads-manager-admin role.
+        """
+        if not email or not str(email).strip():
+            raise Exception("Empty target user email")
+
+        request: Dict[str, Union[str, bool]] = {"email": email}
+        if isinstance(available_only_from_russia, bool):
+            request["available_only_from_russia"] = available_only_from_russia
+        if isinstance(mask_feature_values, bool):
+            request["mask_feature_values"] = mask_feature_values
+        if isinstance(stub_inference, bool):
+            request["stub_inference"] = stub_inference
+        if isinstance(internal, bool):
+            request["internal"] = internal
+        if isinstance(demo_user, bool):
+            request["demo_user"] = demo_user
+        if parent_user is not None:
+            request["parent_user"] = parent_user
+
+        trace_id = str(uuid.uuid4())
+        with MDC(trace_id=trace_id):
+            try:
+                response = self._rest_client.update_user_flags(request, trace_id)
+                print(response)
+                return response
+            except Exception:
+                self.logger.exception("Failed to update user flags")
+                raise
