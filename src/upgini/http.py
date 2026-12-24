@@ -297,6 +297,7 @@ class _RestClient:
     UPLOAD_ONLINE_URI = "private/api/v2/ads/upload-online"
     STOP_ADS_MANAGEMENT_TASK_URI_FMT = "private/api/v2/ads/management-task/{0}/stop"
     UNION_SEARCH_TASKS_URI_FMT = SERVICE_ROOT_V2 + "search/merge"
+    UPDATE_USER_FLAGS_URI = SERVICE_ROOT + "user/flags"
     UPLOAD_AUTOFE_MODEL_URI_FMT = "private/api/v2/autofe/model/upload"
     ONLINE_SERVICE_ROOT = "online/"
     CREATE_API_REQUEST_PACKAGE_URI = ONLINE_SERVICE_ROOT + "api/create_api_request_package"
@@ -802,6 +803,10 @@ class _RestClient:
         api_path = self.UNION_SEARCH_TASKS_URI_FMT
         return self._with_unauth_retry(lambda: self._send_post_req(api_path, trace_id, request, result_format=None))
 
+    def update_user_flags(self, request: dict, trace_id: str):
+        api_path = self.UPDATE_USER_FLAGS_URI
+        return self._with_unauth_retry(lambda: self._send_patch_req(api_path, trace_id, request))
+
     def create_api_request_package(self, request: dict, trace_id: str):
         return self._send_online_api_key_json_req(
             "POST", self.CREATE_API_REQUEST_PACKAGE_URI, trace_id, json_body=request
@@ -904,6 +909,28 @@ class _RestClient:
             return response.json()
         else:
             return response.text
+
+    def _send_patch_req(
+        self,
+        api_path: str,
+        trace_id: Optional[str],
+        json_data=None,
+        silent=False,
+    ):
+        headers = self._get_headers(trace_id=trace_id)
+        headers["Accept"] = "application/json"
+        response = requests.patch(
+            url=urljoin(self._service_endpoint, api_path),
+            json=json_data,
+            headers=headers,
+        )
+
+        if response.status_code >= 400:
+            if not silent and response.status_code != 401:
+                logging.error(f"Failed to execute request to {api_path}: {response}")
+            raise HttpError(response.text, status_code=response.status_code)
+
+        return response.json()
 
     def _send_delete_req(
         self,
